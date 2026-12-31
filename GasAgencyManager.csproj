@@ -52,6 +52,12 @@
 
     <None Remove="AgencyDB.db" />
 
+    <Compile Remove="GasAgencyManager.Tests\**" />
+
+    <None Remove="GasAgencyManager.Tests\**" />
+
+    <EmbeddedResource Remove="GasAgencyManager.Tests\**" />
+
   </ItemGroup>
 
 
@@ -70,6 +76,8 @@
 
   <ItemGroup>
 
+    <PackageReference Include="Isopoh.Cryptography.Argon2" Version="2.0.0" />
+
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.3" />
 
   </ItemGroup>
@@ -78,7 +86,7 @@
 
   <ItemGroup>
 
-    <Folder Include="GasAgencyManager.Tests\" />
+    <InternalsVisibleTo Include="GasAgencyManager.Tests" />
 
   </ItemGroup>
 

@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="GasAgencyManager.csproj" />
+  <Project Path="GasAgencyManager.Tests/GasAgencyManager.Tests.csproj" />
 </Solution>
 
 

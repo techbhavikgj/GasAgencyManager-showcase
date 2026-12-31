@@ -8,7 +8,7 @@ A Windows desktop ERP for an **LPG cylinder distributorship**, built with **C# /
 
 | Area | What it does |
 |---|---|
-| **Login & roles** | Username/password login (`LoginWindow`), salted SHA-256 password hashes, `Owner` and `Manager` roles. Owner-only Admin tab. |
+| **Login & roles** | Username/password login (`LoginWindow`), Argon2id password hashes, `Owner` and `Manager` roles. Owner-only Admin tab. |
 | **Admin** | Manage warehouses, drivers and vehicles. All operational tabs stay disabled until at least one warehouse exists. |
 | **Master Stock Update** | Per-warehouse filled/empty stock per cylinder type (`StockMaster`). |
 | **IOCL Plant Purchase** | Bulk entry of filled cylinders received from the plant, with empty returns deducted. |
@@ -27,10 +27,12 @@ LoginWindow.xaml(.cs)  → authentication via DatabaseService.Authenticate
 MainWindow.xaml(.cs)   → tabbed UI (Admin, stock, plant, morning/evening, accounting, ledger, reports)
 Data/
   DatabaseService.cs           → SQLite schema creation/migration + all data access (parameterized SQL)
+  PasswordHasher.cs            → Argon2id hashing/verification and legacy SHA-256 upgrade
   CommercialCustomerImporter.cs→ CSV parsing for customer-register imports
 Models/                → POCOs / INotifyPropertyChanged entry models (StockItem, TransactionLog,
                          ProductEntry, AccountingEntry, CommercialCustomer, Driver, Vehicle, Warehouse, User …)
 installer/             → Inno Setup script + PowerShell build script
+GasAgencyManager.Tests/→ password hashing and login-upgrade tests
 ```
 
 The UI uses WPF data binding with observable model classes (`ProductEntry`, `AccountingEntry` implement `INotifyPropertyChanged`), with screen logic in code-behind and persistence isolated in `DatabaseService` (a lightweight MVVM-style separation rather than a full MVVM framework).
@@ -41,6 +43,7 @@ Tables: `Users`, `Warehouses`, `Drivers`, `Vehicles`, `StockMaster`, `Transactio
 
 - C# / .NET 10 (`net10.0-windows`), WPF
 - SQLite via `Microsoft.Data.Sqlite`
+- Argon2id password hashing via `Isopoh.Cryptography.Argon2`
 - Single-file, self-contained publish (win-x64)
 - Inno Setup 6 installer
 
@@ -50,10 +53,11 @@ Requirements: Windows, [.NET 10 SDK](https://dotnet.microsoft.com/download/dotne
 
 ```powershell
 dotnet build
+dotnet test GasAgencyManager.Tests/GasAgencyManager.Tests.csproj
 dotnet run
 ```
 
-On first run `AgencyDB.db` is created next to the executable and two accounts are seeded: `owner` and `manager`. Their initial passwords are read from the environment variables `GAM_OWNER_PASSWORD` and `GAM_MANAGER_PASSWORD` (falling back to the placeholder `CHANGE_ME`). Set them before first launch:
+On first run `AgencyDB.db` is created next to the executable and two accounts are seeded: `owner` and `manager`. Their initial passwords are read from the environment variables `GAM_OWNER_PASSWORD` and `GAM_MANAGER_PASSWORD` (falling back to the placeholder `CHANGE_ME`). Passwords are stored as Argon2id hashes (64 MiB memory, 3 iterations, parallelism 1). Existing databases that still have legacy salted SHA-256 hashes continue to log in; a successful login rehashes that account with Argon2id. Set the seed passwords before first launch:
 
 ```powershell
 $env:GAM_OWNER_PASSWORD = "<strong password>"
