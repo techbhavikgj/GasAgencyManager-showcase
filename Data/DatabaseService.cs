@@ -2,8 +2,6 @@ using Microsoft.Data.Sqlite;
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using GasAgencyManager.Models;
 
 namespace GasAgencyManager.Data
@@ -18,33 +16,16 @@ namespace GasAgencyManager.Data
         public static string ConnectionString =>
             $"Data Source={DatabasePath}";
 
-        private readonly string connectionString = ConnectionString;
+        private readonly string connectionString;
 
-        private static string ToHex(byte[] bytes)
+        public DatabaseService()
+            : this(ConnectionString)
         {
-            var sb = new StringBuilder(bytes.Length * 2);
-            foreach (var b in bytes) sb.Append(b.ToString("x2"));
-            return sb.ToString();
         }
 
-        private static byte[] FromHex(string hex)
+        internal DatabaseService(string connectionString)
         {
-            if (string.IsNullOrWhiteSpace(hex) || hex.Length % 2 != 0) return Array.Empty<byte>();
-            var bytes = new byte[hex.Length / 2];
-            for (int i = 0; i < bytes.Length; i++)
-                bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
-            return bytes;
-        }
-
-        private static (string SaltHex, string HashHex) HashPassword(string password, byte[] salt)
-        {
-            using var sha = SHA256.Create();
-            var pwBytes = Encoding.UTF8.GetBytes(password ?? string.Empty);
-            var combined = new byte[salt.Length + pwBytes.Length];
-            Buffer.BlockCopy(salt, 0, combined, 0, salt.Length);
-            Buffer.BlockCopy(pwBytes, 0, combined, salt.Length, pwBytes.Length);
-            var hash = sha.ComputeHash(combined);
-            return (ToHex(salt), ToHex(hash));
+            this.connectionString = connectionString;
         }
 
         public List<Driver> GetDrivers()
@@ -911,8 +892,7 @@ CREATE TABLE IF NOT EXISTS Users (
 
         private void CreateUserInternal(SqliteConnection connection, string username, string password, UserRole role)
         {
-            var salt = RandomNumberGenerator.GetBytes(16);
-            var (saltHex, hashHex) = HashPassword(password, salt);
+            var (saltHex, hashHex) = PasswordHasher.HashPassword(password);
 
             using var cmd = connection.CreateCommand();
             cmd.CommandText = "INSERT INTO Users (Username, PasswordSaltHex, PasswordHashHex, Role) VALUES (@u, @s, @h, @r);";
@@ -926,57 +906,71 @@ CREATE TABLE IF NOT EXISTS Users (
         public User? Authenticate(string username, string password)
         {
             if (string.IsNullOrWhiteSpace(username)) return null;
-            using var connection = new SqliteConnection(connectionString);
-            connection.Open();
 
             try
             {
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = "SELECT Id, Username, PasswordSaltHex, PasswordHashHex, Role FROM Users WHERE Username=@u;";
-                cmd.Parameters.AddWithValue("@u", username.Trim());
-
-                using var r = cmd.ExecuteReader();
-                if (!r.Read()) return null;
-
-                var id = r.GetInt32(0);
-                var user = r.GetString(1);
-                var saltHex = r.GetString(2);
-                var expectedHashHex = r.GetString(3);
-                var role = (UserRole)r.GetInt32(4);
-
-                var salt = FromHex(saltHex);
-                var (_, actualHashHex) = HashPassword(password ?? string.Empty, salt);
-
-                if (!string.Equals(expectedHashHex, actualHashHex, StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                return new User { Id = id, Username = user, Role = role };
+                return AuthenticateCore(username, password);
             }
             catch (SqliteException)
             {
                 // Likely old DB without Users table; create defaults and retry once.
                 InitializeDatabase();
                 EnsureDefaultUsers();
+                return AuthenticateCore(username, password);
+            }
+        }
 
-                using var cmd = connection.CreateCommand();
+        private User? AuthenticateCore(string username, string password)
+        {
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+
+            int id;
+            string user;
+            string saltHex;
+            string storedHash;
+            UserRole role;
+
+            using (var cmd = connection.CreateCommand())
+            {
                 cmd.CommandText = "SELECT Id, Username, PasswordSaltHex, PasswordHashHex, Role FROM Users WHERE Username=@u;";
                 cmd.Parameters.AddWithValue("@u", username.Trim());
+
                 using var r = cmd.ExecuteReader();
                 if (!r.Read()) return null;
 
-                var id = r.GetInt32(0);
-                var user = r.GetString(1);
-                var saltHex = r.GetString(2);
-                var expectedHashHex = r.GetString(3);
-                var role = (UserRole)r.GetInt32(4);
+                id = r.GetInt32(0);
+                user = r.GetString(1);
+                saltHex = r.GetString(2);
+                storedHash = r.GetString(3);
+                role = (UserRole)r.GetInt32(4);
+            }
 
-                var salt = FromHex(saltHex);
-                var (_, actualHashHex) = HashPassword(password ?? string.Empty, salt);
+            if (!PasswordHasher.VerifyPassword(password ?? string.Empty, saltHex, storedHash))
+                return null;
 
-                if (!string.Equals(expectedHashHex, actualHashHex, StringComparison.OrdinalIgnoreCase))
-                    return null;
+            if (PasswordHasher.NeedsRehash(storedHash))
+                TryUpgradePasswordHash(connection, id, password ?? string.Empty);
 
-                return new User { Id = id, Username = user, Role = role };
+            return new User { Id = id, Username = user, Role = role };
+        }
+
+        private static void TryUpgradePasswordHash(SqliteConnection connection, int userId, string password)
+        {
+            try
+            {
+                var (saltHex, hashHex) = PasswordHasher.HashPassword(password);
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = "UPDATE Users SET PasswordSaltHex=@s, PasswordHashHex=@h WHERE Id=@id;";
+                cmd.Parameters.AddWithValue("@s", saltHex);
+                cmd.Parameters.AddWithValue("@h", hashHex);
+                cmd.Parameters.AddWithValue("@id", userId);
+                cmd.ExecuteNonQuery();
+            }
+            catch (Exception ex)
+            {
+                // Login already succeeded; keep the existing hash if the upgrade write fails.
+                System.Diagnostics.Debug.WriteLine($"Password hash upgrade failed: {ex.Message}");
             }
         }
 
